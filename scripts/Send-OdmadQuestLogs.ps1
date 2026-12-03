@@ -79,6 +79,22 @@ foreach ($s in 'ODMActiveDirectory','OnDemandMSLicenseService') {
     $svc = Get-Service -Name $s -ErrorAction SilentlyContinue
     [void]$snap.AppendLine(("Service  : {0} = {1}" -f $s, $(if ($svc) { "$($svc.Status)/$($svc.StartType)" } else { 'NotFound' })))
 }
+# DUA presence check (folder + Add/Remove Programs + service). Service name is matched by wildcard.
+$duaDir = 'C:\Program Files (x86)\Quest\On Demand Migration Desktop Update Agent'
+$duaApp = $null
+foreach ($k in 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*','HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*') {
+    if (-not $duaApp) {
+        $duaApp = Get-ItemProperty -Path $k -ErrorAction SilentlyContinue |
+            Where-Object { $_.DisplayName -like '*Desktop Update Agent*' } | Select-Object -First 1
+    }
+}
+$duaSvc = Get-CimInstance Win32_Service -ErrorAction SilentlyContinue |
+    Where-Object { $_.DisplayName -like '*Desktop Update*' -or $_.PathName -like '*Desktop Update Agent*' } | Select-Object -First 1
+$duaFolder = Test-Path -LiteralPath $duaDir
+$duaState = if ($duaApp -or $duaSvc -or $duaFolder) { 'INSTALLED' } else { 'NOT INSTALLED' }
+$duaLine = "DUA      : $duaState | Version=$(if ($duaApp) { $duaApp.DisplayVersion } else { 'n/a' }) | Folder=$duaFolder | Service=$(if ($duaSvc) { $duaSvc.Name + '/' + $duaSvc.State } else { 'NotFound' })"
+[void]$snap.AppendLine($duaLine)
+Out-Line $duaLine
 try { [void]$snap.AppendLine("--- dsregcmd /status ---"); [void]$snap.AppendLine((& dsregcmd.exe /status 2>&1 | Out-String)) } catch {}
 $snapFile = Join-Path $work '_snapshot.txt'
 [IO.File]::WriteAllText($snapFile, $snap.ToString(), [Text.UTF8Encoding]::new($false))
@@ -208,4 +224,11 @@ if (-not $zipOk) {
 }
 
 Remove-Item $work -Recurse -Force -ErrorAction SilentlyContinue
+
+# Final line of task output so DUA status is easy to spot (matches the snapshot line)
+if ($duaState -eq 'NOT INSTALLED') {
+    Out-Line "*** DUA MISSING on $computer - Desktop Update Agent NOT installed. Install before cutover. ***"
+} else {
+    Out-Line "DUA OK on $computer ($duaState)"
+}
 exit 0
