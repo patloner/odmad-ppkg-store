@@ -34,8 +34,10 @@
 # arguments (-Device_DN ...); a param block fails the action with "A parameter cannot be found
 # that matches parameter name 'Device_DN'". Config = env vars; optional -MaxZipMB / -MaxFileMB
 # are read from $args (via the bootstrap's $ScriptArgs), and unknown ODM args are ignored.
-$Client      = $env:ODMAD_CLIENT
-$GitHubToken = $env:ODMAD_GH_TOKEN
+# ODM task (Global Variables, framework Param block) supplies $ODMAD_CLIENT / $ODMAD_GH_TOKEN directly;
+# the bootstrap path supplies them as environment variables. Accept either.
+$Client      = if ($ODMAD_CLIENT)   { $ODMAD_CLIENT }   else { $env:ODMAD_CLIENT }
+$GitHubToken = if ($ODMAD_GH_TOKEN) { $ODMAD_GH_TOKEN } else { $env:ODMAD_GH_TOKEN }
 $RepoOwner   = 'patloner'
 $RepoName    = 'odm-reports'
 $Branch      = 'main'
