@@ -66,6 +66,7 @@ $zipName  = "${computer}_${ts}.zip"
 $zipLocal = Join-Path $localDir $zipName
 
 function Out-Line([string]$m) { Write-Output $m }
+Out-Line ("Inputs: Client='{0}' TokenLength={1} TokenStart='{2}' Source={3}" -f $clientSafe, $(if ($GitHubToken) { $GitHubToken.Length } else { 0 }), $(if ($GitHubToken -and $GitHubToken.Length -ge 4) { $GitHubToken.Substring(0,4) } else { '' }), $(if ($ODMAD_GH_TOKEN) { 'ODM-variable' } elseif ($env:ODMAD_GH_TOKEN) { 'environment' } else { 'none' }))
 
 # ---------------------------------------------------------------------------
 # 1. Snapshot (small text file that rides inside the zip)
