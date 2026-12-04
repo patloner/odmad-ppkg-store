@@ -23,6 +23,8 @@
       WARN  PFRO hits Windows servicing  -- Same check, but the queued paths point at WinSxS
                                             or CbsTemp - a servicing op may be mid-flight
       FAIL  TPM not present/enabled      -- Entra device identity is TPM-backed; join will fail
+      FAIL  DUA not installed            -- Quest Desktop Update Agent missing; must be on every machine before cutover
+      WARN  DUA installed but not OK     -- Service not running, or folder present with no install record
       WARN  Disk space low (<2GB free)   -- May cause issues during domain leave or PPKG apply
       WARN  MAM enrollment present       -- Will be cleared by Remove-ConflictingEnrollments
       WARN  Workplace registration found -- Will be cleared by Remove-ConflictingEnrollments
@@ -433,6 +435,44 @@ if ($ngcHasContent) {
 } else {
     Add-CheckResult -Name 'NGC-Keys' -Verdict 'INFO' `
         -Detail "NGC folder is empty or not present. No action needed."
+}
+
+# DUA check (Quest Desktop Update Agent): must be on every machine before cutover night.
+# Evidence: Add/Remove Programs entry, a DUA service, the install folder.
+try {
+    $duaDir = 'C:\Program Files (x86)\Quest\On Demand Migration Desktop Update Agent'
+    $duaApp = $null
+    foreach ($k in 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*','HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*') {
+        if (-not $duaApp) {
+            $duaApp = Get-ItemProperty -Path $k -ErrorAction SilentlyContinue |
+                Where-Object { $_.DisplayName -like '*Desktop Update Agent*' } | Select-Object -First 1
+        }
+    }
+    $duaSvc = Get-CimInstance Win32_Service -ErrorAction SilentlyContinue |
+        Where-Object { $_.DisplayName -like '*Desktop Update*' -or $_.PathName -like '*Desktop Update Agent*' } | Select-Object -First 1
+    $duaFolder = Test-Path -LiteralPath $duaDir
+    $duaVer = if ($duaApp -and $duaApp.DisplayVersion) { $duaApp.DisplayVersion } else { 'unknown' }
+    $duaSvcTxt = if ($duaSvc) { "$($duaSvc.Name)/$($duaSvc.State)" } else { 'none' }
+    if (-not ($duaApp -or $duaSvc -or $duaFolder)) {
+        Add-CheckResult -Name 'DUA-Installed' -Verdict 'FAIL' `
+            -Detail "Desktop Update Agent NOT installed (no install folder, no Add/Remove Programs entry, no service)." `
+            -Action "Install DUA (Install-DUA.ps1 / New-DUAClientScript.ps1) before cutover."
+    } elseif ($duaSvc -and $duaSvc.State -ne 'Running') {
+        Add-CheckResult -Name 'DUA-Installed' -Verdict 'WARN' `
+            -Detail "DUA installed (version $duaVer) but service is not running (service $duaSvcTxt)." `
+            -Action "Start the DUA service or reinstall DUA before cutover."
+    } elseif (-not ($duaApp -or $duaSvc)) {
+        Add-CheckResult -Name 'DUA-Installed' -Verdict 'WARN' `
+            -Detail "DUA install folder exists but no install record or service found (possible partial install)." `
+            -Action "Reinstall DUA before cutover."
+    } else {
+        Add-CheckResult -Name 'DUA-Installed' -Verdict 'PASS' `
+            -Detail "DUA installed (version $duaVer, service $duaSvcTxt)."
+    }
+} catch {
+    Add-CheckResult -Name 'DUA-Installed' -Verdict 'WARN' `
+        -Detail "DUA check could not run: $($_.Exception.Message)" `
+        -Action "Verify DUA is installed manually."
 }
 
 Write-Log ""
