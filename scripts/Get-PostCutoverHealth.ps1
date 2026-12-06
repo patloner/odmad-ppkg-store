@@ -205,9 +205,10 @@ try {
 
 
 # Auto-detect a domain-to-domain (ODJ) cutover when no target domain was configured:
-# still domain-joined, not Entra joined, and NetSetup.LOG shows a recent offline domain join.
+# still domain-joined (Entra/hybrid join state does not matter) and NetSetup.LOG shows a recent
+# offline domain join. A device that is already hybrid joined to the target tenant is the best case.
 $domainModeSource = if ($TargetAdDomain) { 'configured' } else { '' }
-if (-not $TargetAdDomain -and $partOfDomain -and $aadJoined -ne 'YES') {
+if (-not $TargetAdDomain -and $partOfDomain) {
     try {
         $ns = Join-Path $env:WINDIR 'debug\NetSetup.LOG'
         if ((Test-Path -LiteralPath $ns) -and (Get-Item -LiteralPath $ns).LastWriteTime -gt (Get-Date).AddDays(-14)) {
@@ -237,7 +238,7 @@ if ($TargetAdDomain) {
             -Action 'ODJ blob not applied or domain join lost. Check the ODMAD task log; rejoin with the offline join blob.'
     }
     if ($aadJoined -eq 'YES') {
-        Add-CheckResult -Name 'HybridJoin' -Verdict 'PASS' -Detail "Hybrid joined. TenantName=$tenantName"
+        Add-CheckResult -Name 'HybridJoin' -Verdict 'PASS' -Detail "Hybrid joined. TenantId=$tenantId $tenantName"
     } else {
         Add-CheckResult -Name 'HybridJoin' -Verdict 'PASS' -Detail "Not hybrid joined yet - expected until Entra Connect syncs the computer object and the device re-registers (usually after the next sign-in / reboot). Informational."
     }
