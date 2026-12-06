@@ -747,7 +747,8 @@ if (Test-Path -LiteralPath $marcoEscrowLog) {
         foreach ($id in $curIds) {
             if ($mLines -match ([regex]::Escape("escrow OK for $id"))) { $marcoEscrowOk = $true }
         }
-        if (-not $marcoEscrowOk -and ($mLines -match '\[FAIL\].*escrow failed')) { $marcoEscrowFail = $true }
+        $marcoEscrowFailLine = ''
+        if (-not $marcoEscrowOk -and ($mLines -match '\[FAIL\].*escrow failed')) { $marcoEscrowFail = $true; $marcoEscrowFailLine = (@($mLines -match '\[FAIL\]') | Select-Object -Last 1) -replace '^\S+\s+\[FAIL\]\s*', '' }
     } catch { }
 }
 if ($marcoEscrowOk) { $escrowEvidence = 'confirmed-marco' }
@@ -761,8 +762,8 @@ if ($isEncrypted) {
         }
         'failed-marco' {
             Add-CheckResult -Name 'BitLocker-Escrow' -Verdict 'FAIL' `
-                -Detail "Backup-BitLockerKeyToTarget reported an escrow FAILURE (see $marcoEscrowLog)." `
-                -Action 'Usually no domain controller reachable at run time. Re-run the escrow action once the device has DC line of sight (on-site or VPN).'
+                -Detail "Backup-BitLockerKeyToTarget reported an escrow FAILURE: $($marcoEscrowFailLine.Substring(0, [Math]::Min(220, $marcoEscrowFailLine.Length)))" `
+                -Action '0x8031005A / policy does not permit = target GPO does not allow AD backup for this OU (enable "Store BitLocker recovery information in AD DS"). No DC reachable = re-run on-site or on VPN.'
         }
         'confirmed' {
             Add-CheckResult -Name 'BitLocker-Escrow' -Verdict 'PASS' `
