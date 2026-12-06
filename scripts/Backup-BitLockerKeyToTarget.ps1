@@ -21,7 +21,13 @@
 #>
 
 $ErrorActionPreference = 'Continue'
-function Out-Line { param([string]$Level, [string]$Msg) Write-Output ("[{0}] {1}" -f $Level, $Msg) }
+$markerLog = Join-Path $env:WINDIR 'Logs\Marco-BitLockerEscrow.log'   # read by Get-PostCutoverHealth.ps1
+function Out-Line {
+    param([string]$Level, [string]$Msg)
+    $line = "[{0}] {1}" -f $Level, $Msg
+    Write-Output $line
+    try { Add-Content -LiteralPath $markerLog -Value ("{0} {1}" -f (Get-Date -Format s), $line) -Encoding ASCII -ErrorAction Stop } catch { }
+}
 
 Out-Line 'INFO' "Backup-BitLockerKeyToTarget on $env:COMPUTERNAME $(Get-Date -Format s)"
 
