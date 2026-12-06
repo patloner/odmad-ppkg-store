@@ -735,8 +735,35 @@ if ($taskPresent -and $escrowEvidence -ne 'confirmed') {
     $escrowEvidence = 'pending'
 }
 
+# Domain-to-domain: Backup-BitLockerKeyToTarget.ps1 writes Marco-BitLockerEscrow.log. A PASS line for a
+# protector that is still on the volume confirms AD/Entra escrow.
+$marcoEscrowLog = Join-Path $env:WINDIR 'Logs\Marco-BitLockerEscrow.log'
+$marcoEscrowOk = $false; $marcoEscrowFail = $false
+if (Test-Path -LiteralPath $marcoEscrowLog) {
+    try {
+        $mLines = @(Get-Content -LiteralPath $marcoEscrowLog -Tail 200 -ErrorAction Stop)
+        $curIds = @()
+        try { $curIds = @((Get-BitLockerVolume -MountPoint $env:SystemDrive -ErrorAction Stop).KeyProtector | Where-Object { $_.KeyProtectorType -eq 'RecoveryPassword' } | ForEach-Object { $_.KeyProtectorId }) } catch { }
+        foreach ($id in $curIds) {
+            if ($mLines -match ([regex]::Escape("escrow OK for $id"))) { $marcoEscrowOk = $true }
+        }
+        if (-not $marcoEscrowOk -and ($mLines -match '\[FAIL\].*escrow failed')) { $marcoEscrowFail = $true }
+    } catch { }
+}
+if ($marcoEscrowOk) { $escrowEvidence = 'confirmed-marco' }
+elseif ($marcoEscrowFail -and $escrowEvidence -ne 'confirmed') { $escrowEvidence = 'failed-marco' }
+
 if ($isEncrypted) {
     switch ($escrowEvidence) {
+        'confirmed-marco' {
+            Add-CheckResult -Name 'BitLocker-Escrow' -Verdict 'PASS' `
+                -Detail "BitLocker recovery key escrow confirmed by Backup-BitLockerKeyToTarget (Marco-BitLockerEscrow.log)."
+        }
+        'failed-marco' {
+            Add-CheckResult -Name 'BitLocker-Escrow' -Verdict 'FAIL' `
+                -Detail "Backup-BitLockerKeyToTarget reported an escrow FAILURE (see $marcoEscrowLog)." `
+                -Action 'Usually no domain controller reachable at run time. Re-run the escrow action once the device has DC line of sight (on-site or VPN).'
+        }
         'confirmed' {
             Add-CheckResult -Name 'BitLocker-Escrow' -Verdict 'PASS' `
                 -Detail "BitLocker key escrow to Entra confirmed (BackupBitlockerKeyToADD.log shows success)."
