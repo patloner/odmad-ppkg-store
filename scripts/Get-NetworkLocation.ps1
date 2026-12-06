@@ -84,7 +84,7 @@ function Test-Domain {
         $r.Resolves = $true
         L "  DC SRV records: $(($srv | ForEach-Object { $_.NameTarget } | Select-Object -Unique) -join ', ')"
     } else {
-        try { $a = @(Resolve-DnsName -Name $Domain -DnsOnly -QuickTimeout -ErrorAction Stop | Where-Object { $_.IPAddress }); if ($a) { $r.Resolves = $true; L "  Domain A records only: $(($a.IPAddress) -join ', ')" } } catch { L "  Domain name does not resolve via current DNS" }
+        try { $a = @(Resolve-DnsName -Name $Domain -DnsOnly -QuickTimeout -ErrorAction Stop | Where-Object { $_.IPAddress }); if ($a) { L "  Domain A records only (public DNS answers for the name; no DC records - not domain DNS): $(($a.IPAddress) -join ', ')" } } catch { L "  Domain name does not resolve via current DNS" }
     }
     $dcs = @($srv | Sort-Object Priority, Weight | ForEach-Object { $_.NameTarget } | Select-Object -Unique -First 2)
     foreach ($dc in $dcs) {
