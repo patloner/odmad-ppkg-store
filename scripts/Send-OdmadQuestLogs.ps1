@@ -134,6 +134,14 @@ Add-One  (Join-Path $odmad 'map.usr') 'ODMAD/map.usr'
 Add-One  (Join-Path $odmad 'map.gg')  'ODMAD/map.gg'
 Add-Tree $dua 'DUA' $false
 Add-Tree 'C:\ProgramData\Quest' 'ProgramData-Quest' $false
+# Desktop Update Agent runs in the user's context: its logs live in each profile (Local/Roaming AppData, Quest* folders)
+foreach ($prof in @(Get-ChildItem -LiteralPath 'C:\Users' -Directory -ErrorAction SilentlyContinue | Where-Object { $_.Name -notin 'Public', 'Default', 'Default User', 'All Users' })) {
+    foreach ($sub in 'AppData\Local', 'AppData\Roaming') {
+        foreach ($q in @(Get-ChildItem -LiteralPath (Join-Path $prof.FullName $sub) -Directory -Filter 'Quest*' -ErrorAction SilentlyContinue)) {
+            Add-Tree $q.FullName ("Users/{0}/{1}/{2}" -f $prof.Name, ($sub -replace '\\', '/'), $q.Name) $false
+        }
+    }
+}
 Add-Tree (Join-Path $env:ProgramData 'Marco\ODMAD') 'Marco/ODMAD' $false
 Add-Tree (Join-Path $env:SystemRoot 'Temp\MarcoMigration') 'Marco/MarcoMigration' $false
 Add-One $snapFile '_snapshot.txt'
