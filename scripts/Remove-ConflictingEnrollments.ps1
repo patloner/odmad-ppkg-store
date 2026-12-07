@@ -83,7 +83,7 @@ Write-Log "===================================================="
 # ---------------------------------------------------------------------------
 
 Write-Log ""
-Write-Log "[1/2] Checking HKLM:\SOFTWARE\Microsoft\Enrollments for MAM entries..."
+Write-Log "[1/3] Checking HKLM:\SOFTWARE\Microsoft\Enrollments for MAM entries..."
 
 if (Test-Path $enrollmentRoot) {
     $keys = Get-ChildItem -Path $enrollmentRoot -ErrorAction SilentlyContinue
@@ -133,7 +133,7 @@ if (Test-Path $enrollmentRoot) {
 # ---------------------------------------------------------------------------
 
 Write-Log ""
-Write-Log "[2/2] Checking WorkplaceJoin\JoinInfo for registered device entries..."
+Write-Log "[2/3] Checking WorkplaceJoin\JoinInfo for registered device entries..."
 
 if (Test-Path $wpJoinRoot) {
     $wpKeys = Get-ChildItem -Path $wpJoinRoot -ErrorAction SilentlyContinue
@@ -172,6 +172,18 @@ if (Test-Path $wpJoinRoot) {
 # ---------------------------------------------------------------------------
 # Summary
 # ---------------------------------------------------------------------------
+
+Write-Log ""
+Write-Log "[3/3] Checking MmpcEnrollmentFlag (known cause of 0x80190190 / blocked Intune enrollment)..."
+try {
+    $mmpc = (Get-ItemProperty -Path 'HKLM:\SOFTWARE\Microsoft\Enrollments' -Name MmpcEnrollmentFlag -ErrorAction SilentlyContinue).MmpcEnrollmentFlag
+    if ($null -ne $mmpc -and [int]$mmpc -ne 0) {
+        $found++
+        Write-Log "  FOUND MmpcEnrollmentFlag = $mmpc"
+        try { Remove-ItemProperty -Path 'HKLM:\SOFTWARE\Microsoft\Enrollments' -Name MmpcEnrollmentFlag -ErrorAction Stop; $removed++; Write-Log "    REMOVED OK" }
+        catch { $errors++; Write-Log "    ERROR removing value: $_" }
+    } else { Write-Log "  MmpcEnrollmentFlag absent or 0." }
+} catch { Write-Log "  Warning: could not read MmpcEnrollmentFlag - $_" }
 
 Write-Log ""
 Write-Log "===================================================="
