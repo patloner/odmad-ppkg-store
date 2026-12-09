@@ -81,7 +81,7 @@ foreach ($hk in @(Get-ChildItem 'Registry::HKEY_USERS' -ErrorAction SilentlyCont
 # ---------------------------------------------------------------- 4. Connectivity
 L ''; L '[4] Connectivity (as SYSTEM)'
 $hosts = @('us.qmmp.migration.api.quest-on-demand.com', 'quest-on-demand.com', 'login.microsoftonline.com', 'login.windows.net', 'graph.microsoft.com', 'aadcdn.msftauth.net')
-$hosts += @($cfgUrls | ForEach-Object { ([uri]$_).Host } | Where-Object { $_ })
+$hosts += @($cfgUrls | ForEach-Object { ([uri]$_).Host } | Where-Object { $_ -and $_ -notin 'localhost', '127.0.0.1' })
 $hosts = @($hosts | Where-Object { $_ } | Sort-Object -Unique)
 foreach ($h in $hosts) {
     $dns = try { (@(Resolve-DnsName $h -Type A -ErrorAction Stop | Where-Object IPAddress | Select-Object -ExpandProperty IPAddress) -join ',') } catch { 'DNS FAILED' }
@@ -104,7 +104,7 @@ foreach ($h in $hosts) {
     }
     L ("  {0,-48} DNS={1,-30} TCP443={2,-5} TLS={3}" -f $h, $dns.Substring(0, [Math]::Min(30, $dns.Length)), $tcp, $tls)
     if (-not $tcp) { $hints.Add("Cannot reach $h on 443 - firewall/proxy block (or SYSTEM has no route; compare with the user proxy above).") }
-    elseif ($tls -like 'OK*' -and $tls -notmatch 'Microsoft|DigiCert|Amazon|GlobalSign|Sectigo|Let.s Encrypt|Baltimore|Entrust|Go Daddy|GeoTrust') { $hints.Add("TLS to $h is issued by '$($tls -replace '^OK issuer=','')' - looks like SSL inspection; exempt Quest/Microsoft sign-in hosts.") }
+    elseif ($tls -like 'OK*' -and ($tls -replace '^OK issuer=','') -notmatch '^(Microsoft|DigiCert|Amazon|GlobalSign|Sectigo|Let.s Encrypt|Baltimore|Entrust|Go Daddy|GeoTrust|ISRG|Google Trust|GTS)|^[RYWE][0-9]+$|^[YW][RE][0-9]+$') { $hints.Add("TLS to $h is issued by '$($tls -replace '^OK issuer=','')' - looks like SSL inspection; exempt Quest/Microsoft sign-in hosts.") }
 }
 
 # ---------------------------------------------------------------- 5. DUA user logs
