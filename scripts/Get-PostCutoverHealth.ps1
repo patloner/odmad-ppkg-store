@@ -66,6 +66,11 @@ $RepoOwner   = 'patloner'
 $RepoName    = 'odm-reports'
 $Branch      = 'main'
 $IntuneManagesBitLocker = ($env:ODMAD_INTUNE_BITLOCKER -eq 'true')
+# Domain-to-domain (ODJ) engagements: the target AD domain FQDN. When set and the device is
+# joined to it, the check runs in DOMAIN mode (target-domain join = success; Entra/hybrid join
+# is informational). Leave empty for Domain-to-Entra cutovers.
+#   $env:ODMAD_TARGET_AD_DOMAIN = 'dezurik.net'
+$TargetAdDomain = if ($env:ODMAD_TARGET_AD_DOMAIN) { $env:ODMAD_TARGET_AD_DOMAIN.Trim() } else { '' }
 # ===========================================================================
 
 $ErrorActionPreference = 'Continue'
@@ -183,37 +188,6 @@ $deviceId     = Get-Kv 'DeviceId'
 $azureAdPrt   = Get-Kv 'AzureAdPrt'
 $wamDefaultSet = Get-Kv 'WamDefaultSet'
 
-# Entra join: must be YES (Quest QSG primary validation step)
-if ($aadJoined -eq 'YES') {
-    Add-CheckResult -Name 'AzureAdJoined' -Verdict 'PASS' `
-        -Detail "AzureAdJoined=YES  TenantName=$tenantName"
-} elseif ($aadJoined -eq 'NO') {
-    Add-CheckResult -Name 'AzureAdJoined' -Verdict 'FAIL' `
-        -Detail "AzureAdJoined=NO - cutover did not complete the Entra join." `
-        -Action "Verify reboot occurred. Check ODM task log for 0x8018000A/0xCAA2000C/0x801c001d. Run Get-CutoverState.ps1 for full diagnostics."
-} else {
-    Add-CheckResult -Name 'AzureAdJoined' -Verdict 'WARN' `
-        -Detail "AzureAdJoined=$aadJoined (dsregcmd returned unexpected value)" `
-        -Action "Re-run dsregcmd /status manually to confirm join state."
-}
-
-# Domain leave: should be NO post-cutover
-if ($domJoined -eq 'NO') {
-    Add-CheckResult -Name 'DomainJoined' -Verdict 'PASS' -Detail "DomainJoined=NO - domain leave complete."
-} elseif ($domJoined -eq 'YES' -and $aadJoined -eq 'YES') {
-    Add-CheckResult -Name 'DomainJoined' -Verdict 'FAIL' `
-        -Detail "DomainJoined=YES AND AzureAdJoined=YES - hybrid residue, domain leave did not complete." `
-        -Action "Domain leave did not complete. Contact Quest support; manual unjoin from domain may be required. See Get-DomainLeaveResidue collector."
-} elseif ($domJoined -eq 'YES' -and $aadJoined -eq 'NO') {
-    Add-CheckResult -Name 'DomainJoined' -Verdict 'FAIL' `
-        -Detail "DomainJoined=YES AND AzureAdJoined=NO - machine is still domain-joined; cutover did not execute." `
-        -Action "ODMAD cutover did not process. Verify the ODM task completed, agent is online, and retry the cutover."
-} else {
-    Add-CheckResult -Name 'DomainJoined' -Verdict 'WARN' `
-        -Detail "DomainJoined=$domJoined (unexpected value from dsregcmd)" `
-        -Action "Re-run dsregcmd /status manually to confirm."
-}
-
 # WMI domain membership check (cross-reference dsregcmd - Win32_ComputerSystem is authoritative)
 $partOfDomain = $false
 $wmiDomain    = ''
@@ -229,7 +203,80 @@ try {
     } catch { }
 }
 
-if ($partOfDomain) {
+
+# Auto-detect a domain-to-domain (ODJ) cutover when no target domain was configured:
+# still domain-joined (Entra/hybrid join state does not matter) and NetSetup.LOG shows a recent
+# offline domain join. A device that is already hybrid joined to the target tenant is the best case.
+$domainModeSource = if ($TargetAdDomain) { 'configured' } else { '' }
+if (-not $TargetAdDomain -and $partOfDomain) {
+    try {
+        $ns = Join-Path $env:WINDIR 'debug\NetSetup.LOG'
+        if ((Test-Path -LiteralPath $ns) -and (Get-Item -LiteralPath $ns).LastWriteTime -gt (Get-Date).AddDays(-14)) {
+            $tail = @(Get-Content -LiteralPath $ns -Tail 600 -ErrorAction Stop)
+            if ($tail -match 'RequestOfflineDomainJoin|OfflineDomainJoin|NetpProvision') {
+                $TargetAdDomain = $wmiDomain; $domainModeSource = 'auto-detected (recent offline domain join in NetSetup.LOG)'
+            }
+        }
+    } catch { }
+}
+
+$domainMode = $false; $inSourceDomain = $false
+if ($TargetAdDomain -and $partOfDomain) {
+    if ($wmiDomain -ieq $TargetAdDomain -or $wmiDomain -ilike "*.$TargetAdDomain") { $domainMode = $true }
+    else { $inSourceDomain = $true }
+}
+
+# Entra join: must be YES (Quest QSG primary validation step)
+if ($TargetAdDomain) {
+    if ($domainMode) {
+        Add-CheckResult -Name 'TargetDomainJoin' -Verdict 'PASS' -Detail "Joined to target AD domain $wmiDomain (domain-to-domain cutover complete)."
+    } elseif ($inSourceDomain) {
+        Add-CheckResult -Name 'TargetDomainJoin' -Verdict 'FAIL' -Detail "Still joined to $wmiDomain, not the target domain $TargetAdDomain." `
+            -Action 'ODMAD cutover did not process. Verify the ODJ task completed, the agent is online, and the device rebooted.'
+    } else {
+        Add-CheckResult -Name 'TargetDomainJoin' -Verdict 'FAIL' -Detail "Not joined to any domain (expected $TargetAdDomain)." `
+            -Action 'ODJ blob not applied or domain join lost. Check the ODMAD task log; rejoin with the offline join blob.'
+    }
+    if ($aadJoined -eq 'YES') {
+        Add-CheckResult -Name 'HybridJoin' -Verdict 'PASS' -Detail "Hybrid joined. TenantId=$tenantId $tenantName"
+    } else {
+        Add-CheckResult -Name 'HybridJoin' -Verdict 'PASS' -Detail "Not hybrid joined yet - expected until Entra Connect syncs the computer object and the device re-registers (usually after the next sign-in / reboot). Informational."
+    }
+} elseif ($aadJoined -eq 'YES') {
+    Add-CheckResult -Name 'AzureAdJoined' -Verdict 'PASS' `
+        -Detail "AzureAdJoined=YES  TenantName=$tenantName"
+} elseif ($aadJoined -eq 'NO') {
+    Add-CheckResult -Name 'AzureAdJoined' -Verdict 'FAIL' `
+        -Detail "AzureAdJoined=NO - cutover did not complete the Entra join." `
+        -Action "Verify reboot occurred. Check ODM task log for 0x8018000A/0xCAA2000C/0x801c001d. Run Get-CutoverState.ps1 for full diagnostics."
+} else {
+    Add-CheckResult -Name 'AzureAdJoined' -Verdict 'WARN' `
+        -Detail "AzureAdJoined=$aadJoined (dsregcmd returned unexpected value)" `
+        -Action "Re-run dsregcmd /status manually to confirm join state."
+}
+
+# Domain leave: should be NO post-cutover (Domain-to-Entra only)
+if ($TargetAdDomain) {
+    # covered by TargetDomainJoin above
+} elseif ($domJoined -eq 'NO') {
+    Add-CheckResult -Name 'DomainJoined' -Verdict 'PASS' -Detail "DomainJoined=NO - domain leave complete."
+} elseif ($domJoined -eq 'YES' -and $aadJoined -eq 'YES') {
+    Add-CheckResult -Name 'DomainJoined' -Verdict 'FAIL' `
+        -Detail "DomainJoined=YES AND AzureAdJoined=YES - hybrid residue, domain leave did not complete." `
+        -Action "Domain leave did not complete. Contact Quest support; manual unjoin from domain may be required. See Get-DomainLeaveResidue collector."
+} elseif ($domJoined -eq 'YES' -and $aadJoined -eq 'NO') {
+    Add-CheckResult -Name 'DomainJoined' -Verdict 'FAIL' `
+        -Detail "DomainJoined=YES AND AzureAdJoined=NO - machine is still domain-joined; cutover did not execute." `
+        -Action "ODMAD cutover did not process. Verify the ODM task completed, agent is online, and retry the cutover."
+} else {
+    Add-CheckResult -Name 'DomainJoined' -Verdict 'WARN' `
+        -Detail "DomainJoined=$domJoined (unexpected value from dsregcmd)" `
+        -Action "Re-run dsregcmd /status manually to confirm."
+}
+
+if ($TargetAdDomain) {
+    # covered by TargetDomainJoin above
+} elseif ($partOfDomain) {
     Add-CheckResult -Name 'WMI-DomainMembership' -Verdict 'WARN' `
         -Detail "Win32_ComputerSystem.PartOfDomain=True, Domain=$wmiDomain" `
         -Action "WMI still shows domain membership. If dsregcmd shows DomainJoined=NO this may be stale WMI cache; reboot and re-check. If both show domain-joined, domain leave is incomplete."
@@ -384,6 +431,8 @@ if (-not $partOfDomain -and $gpoCount -gt 0) {
     Add-CheckResult -Name 'GPO-Tattoo-Orphan' -Verdict 'WARN' `
         -Detail "On-prem GPO settings tattooed from $domainLabel ($gpoCount polic(ies)) - no longer updating." `
         -Action "Stale GPO registry settings persist. Baseline via Intune/Autopilot policy or clean manually. No immediate blocker but may cause configuration drift."
+} elseif ($domainMode) {
+    Add-CheckResult -Name 'GPO-Tattoo-Orphan' -Verdict 'PASS' -Detail "Domain-managed by $wmiDomain - GPO applies from the target domain."
 } elseif ($partOfDomain) {
     Add-CheckResult -Name 'GPO-Tattoo-Orphan' -Verdict 'WARN' `
         -Detail "Still domain-joined - GPO tattoo check deferred (domain leave must complete first)." `
@@ -428,6 +477,8 @@ if ($staleCertCount -gt 0) {
     Add-CheckResult -Name 'Stale-Device-Cert' -Verdict 'WARN' `
         -Detail "$staleCertCount MS-Organization-Access cert(s) with non-matching deviceId found." `
         -Action "Remove stale cert(s) from Cert:\LocalMachine\My (keep the one with CN=$deviceId). May appear in Quest Intune/BitLocker Cleanup QSG cleanup phase."
+} elseif ($domainMode -and ($deviceId -eq 'unknown' -or $deviceId -eq '')) {
+    Add-CheckResult -Name 'Stale-Device-Cert' -Verdict 'PASS' -Detail 'Not applicable until the device is hybrid joined (no DeviceId yet).'
 } elseif ($deviceId -eq 'unknown' -or $deviceId -eq '') {
     Add-CheckResult -Name 'Stale-Device-Cert' -Verdict 'WARN' `
         -Detail "Cannot check - DeviceId unknown from dsregcmd (AzureAdJoined may be NO)." `
@@ -684,8 +735,36 @@ if ($taskPresent -and $escrowEvidence -ne 'confirmed') {
     $escrowEvidence = 'pending'
 }
 
+# Domain-to-domain: Backup-BitLockerKeyToTarget.ps1 writes Marco-BitLockerEscrow.log. A PASS line for a
+# protector that is still on the volume confirms AD/Entra escrow.
+$marcoEscrowLog = Join-Path $env:WINDIR 'Logs\Marco-BitLockerEscrow.log'
+$marcoEscrowOk = $false; $marcoEscrowFail = $false
+if (Test-Path -LiteralPath $marcoEscrowLog) {
+    try {
+        $mLines = @(Get-Content -LiteralPath $marcoEscrowLog -Tail 200 -ErrorAction Stop)
+        $curIds = @()
+        try { $curIds = @((Get-BitLockerVolume -MountPoint $env:SystemDrive -ErrorAction Stop).KeyProtector | Where-Object { $_.KeyProtectorType -eq 'RecoveryPassword' } | ForEach-Object { $_.KeyProtectorId }) } catch { }
+        foreach ($id in $curIds) {
+            if ($mLines -match ([regex]::Escape("escrow OK for $id"))) { $marcoEscrowOk = $true }
+        }
+        $marcoEscrowFailLine = ''
+        if (-not $marcoEscrowOk -and ($mLines -match '\[FAIL\].*escrow failed')) { $marcoEscrowFail = $true; $marcoEscrowFailLine = (@($mLines -match '\[FAIL\]') | Select-Object -Last 1) -replace '^\S+\s+\[FAIL\]\s*', '' }
+    } catch { }
+}
+if ($marcoEscrowOk) { $escrowEvidence = 'confirmed-marco' }
+elseif ($marcoEscrowFail -and $escrowEvidence -ne 'confirmed') { $escrowEvidence = 'failed-marco' }
+
 if ($isEncrypted) {
     switch ($escrowEvidence) {
+        'confirmed-marco' {
+            Add-CheckResult -Name 'BitLocker-Escrow' -Verdict 'PASS' `
+                -Detail "BitLocker recovery key escrow confirmed by Backup-BitLockerKeyToTarget (Marco-BitLockerEscrow.log)."
+        }
+        'failed-marco' {
+            Add-CheckResult -Name 'BitLocker-Escrow' -Verdict 'FAIL' `
+                -Detail "Backup-BitLockerKeyToTarget reported an escrow FAILURE: $($marcoEscrowFailLine.Substring(0, [Math]::Min(220, $marcoEscrowFailLine.Length)))" `
+                -Action '0x8031005A / policy does not permit = target GPO does not allow AD backup for this OU (enable "Store BitLocker recovery information in AD DS"). No DC reachable = re-run on-site or on VPN.'
+        }
         'confirmed' {
             Add-CheckResult -Name 'BitLocker-Escrow' -Verdict 'PASS' `
                 -Detail "BitLocker key escrow to Entra confirmed (BackupBitlockerKeyToADD.log shows success)."
@@ -701,6 +780,12 @@ if ($isEncrypted) {
                 -Action "Have the target user log in to trigger the escrow task. Confirm it self-cleans after success."
         }
         'no-evidence' {
+            if ($domainMode) {
+                Add-CheckResult -Name 'BitLocker-Escrow' -Verdict 'WARN' `
+                    -Detail "Domain-to-domain cutover: recovery key escrow to $TargetAdDomain AD / target Entra not confirmed from the device." `
+                    -Action 'Confirm the key on the computer object in target AD (BitLocker Recovery tab) or the target Entra device after hybrid join. If absent: manage-bde -protectors -adbackup C: -id <RecoveryPasswordId>.'
+                break
+            }
             Add-CheckResult -Name 'BitLocker-Escrow' -Verdict 'WARN' `
                 -Detail "No escrow log or task found. Cannot confirm key was escrowed to the target Entra tenant." `
                 -Action "Verify recovery key exists on the device object in the TARGET Entra portal. If absent, escrow manually."
@@ -797,6 +882,7 @@ if ($failCount -gt 0) {
 }
 
 Write-Log ""
+if ($TargetAdDomain) { Write-Log " Mode              : Domain-to-domain (target $TargetAdDomain, $domainModeSource)  Current domain: $(if ($partOfDomain) { $wmiDomain } else { 'none' })" }
 Write-Log " Entra Join State  : AzureAdJoined=$aadJoined  DomainJoined=$domJoined"
 Write-Log " Target Tenant     : $tenantName ($tenantId)"
 Write-Log " DeviceId (Entra)  : $deviceId"
