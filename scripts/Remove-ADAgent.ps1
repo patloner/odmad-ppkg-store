@@ -14,6 +14,8 @@
         .\Remove-ADAgent.ps1                      preview only (default) - changes nothing
         .\Remove-ADAgent.ps1 -Apply               remove both agents
         .\Remove-ADAgent.ps1 -Apply -Agent DUA    remove only one: Both (default) | ODMAD | DUA
+        -Agent X    Both (default: ODMAD+DUA) | ODMAD | DUA | ScreenConnect | All
+        -ScHost H   relay host a ScreenConnect client must point at to be removed (default webconnect.marconet.com)
         -Force      proceed even if a name pattern matches more than one program (otherwise exit 2)
         -NoDefer    never defer the ODMAD uninstall (see below)
 
@@ -35,6 +37,8 @@
     for the Entra/Quest tenant objects.
 
 .NOTES
+    v1.3 2026-12-30: -Agent ScreenConnect|All - removes ScreenConnect clients installed from Marco's web link (only those whose service
+                     points at webconnect.marconet.com). Do NOT run it from inside a ScreenConnect session: the session drops mid-uninstall.
     v1.2 2026-12-30: no-param/$args, ODM action support with deferred ODMAD uninstall.
     v1.1 2026-12-30: DUA support, per-agent discovery, post-removal verify.
     Marco Technologies - ODMAD toolkit. Run elevated (SYSTEM is fine). Windows PowerShell 5.1. ASCII only.
@@ -44,13 +48,14 @@
 #>
 
 # ---------- options (from $args - no param block) ----------
-$Apply = $false; $Force = $false; $NoDefer = $false; $Agent = 'Both'
+$Apply = $false; $Force = $false; $NoDefer = $false; $Agent = 'Both'; $ScHost = 'webconnect.marconet.com'
 for ($i = 0; $i -lt $args.Count; $i++) {
     switch -regex ([string]$args[$i]) {
         '^-Apply$'   { $Apply = $true }
         '^-Force$'   { $Force = $true }
         '^-NoDefer$' { $NoDefer = $true }
         '^-Agent$'   { $i++; if ($i -lt $args.Count) { $Agent = [string]$args[$i] } }
+        '^-ScHost$'  { $i++; if ($i -lt $args.Count) { $ScHost = [string]$args[$i] } }
     }
 }
 
@@ -73,7 +78,7 @@ function Write-Log {
     try { Add-Content -Path $script:LogFile -Value $line -ErrorAction SilentlyContinue } catch {}
 }
 
-if ($Agent -notin @('Both', 'ODMAD', 'DUA')) { Write-Log ('Invalid -Agent value: {0} (use Both, ODMAD or DUA)' -f $Agent) 'ERROR'; exit 1 }
+if ($Agent -notin @('Both', 'ODMAD', 'DUA', 'ScreenConnect', 'All')) { Write-Log ('Invalid -Agent value: {0} (use Both, ODMAD, DUA, ScreenConnect or All)' -f $Agent) 'ERROR'; exit 1 }
 
 $uninstallHives = @('HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*',
                     'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*')
@@ -84,12 +89,13 @@ function Get-Installed([string]$Pattern) {
 }
 
 $underOdm = [bool]$env:ODMAD_CLIENT        # set by Bootstrap-OdmadAction.ps1 => running inside an ODM custom action
-Write-Log ('Remove-ADAgent v1.2 starting. Agent={0} Apply={1} Force={2} NoDefer={3} UnderOdm={4} Host={5}' -f $Agent, $Apply, $Force, $NoDefer, $underOdm, $env:COMPUTERNAME)
+Write-Log ('Remove-ADAgent v1.3 starting. Agent={0} Apply={1} Force={2} NoDefer={3} UnderOdm={4} Host={5}' -f $Agent, $Apply, $Force, $NoDefer, $underOdm, $env:COMPUTERNAME)
 
 # ---------- build the work list ----------
 $targets = @()
-if ($Agent -in 'Both', 'ODMAD') { $targets += [pscustomobject]@{ Label = 'ODMAD'; NamePattern = $AgentNamePattern; SvcPattern = $ServiceNamePattern; DeleteKeys = $true } }
-if ($Agent -in 'Both', 'DUA')   { $targets += [pscustomobject]@{ Label = 'DUA';   NamePattern = $DuaNamePattern;   SvcPattern = $DuaServicePattern;  DeleteKeys = $false } }
+if ($Agent -in 'Both', 'All', 'ODMAD') { $targets += [pscustomobject]@{ Label = 'ODMAD'; NamePattern = $AgentNamePattern; SvcPattern = $ServiceNamePattern; DeleteKeys = $true } }
+if ($Agent -in 'Both', 'All', 'DUA')   { $targets += [pscustomobject]@{ Label = 'DUA';   NamePattern = $DuaNamePattern;   SvcPattern = $DuaServicePattern;  DeleteKeys = $false } }
+if ($Agent -in 'All', 'ScreenConnect') { $targets += [pscustomobject]@{ Label = 'ScreenConnect'; NamePattern = '^ScreenConnect Client'; SvcPattern = '^ScreenConnect Client'; DeleteKeys = $false } }
 
 $plan = @()
 foreach ($t in $targets) {
@@ -102,10 +108,26 @@ foreach ($t in $targets) {
         exit 2
     }
     $svc = @(Get-Service -ErrorAction SilentlyContinue | Where-Object { $_.DisplayName -match $t.SvcPattern })
+    $scIds = @()
+    if ($t.Label -eq 'ScreenConnect') {
+        # Only remove ScreenConnect clients whose service connects to OUR relay host (default webconnect.marconet.com).
+        # A client-owned ScreenConnect (or any other relay) is left alone.
+        $keepF = @(); $keepS = @()
+        foreach ($f in $found) {
+            $id = if ($f.DisplayName -match '\(([0-9a-fA-F]+)\)') { $Matches[1] } else { '' }
+            $mySvc = @($svc | Where-Object { $id -and $_.Name -like ('*' + $id + '*') })
+            $path = ''
+            foreach ($m in $mySvc) { $c = Get-CimInstance Win32_Service -Filter ("Name='{0}'" -f ($m.Name -replace "'", "''")) -ErrorAction SilentlyContinue; if ($c) { $path = [string]$c.PathName } }
+            if ($id -and $path -match [regex]::Escape($ScHost)) { $keepF += $f; $keepS += $mySvc; $scIds += $id; Write-Log ('  [ScreenConnect] instance {0} connects to {1} - in scope.' -f $id, $ScHost) }
+            else { Write-Log ('  [ScreenConnect] SKIPPED {0}: its service does not point at {1} (not ours, or service missing).' -f $f.DisplayName, $ScHost) 'WARN' }
+        }
+        $found = $keepF; $svc = $keepS
+        if (-not $found) { Write-Log ('[ScreenConnect] No client connected to {0}. Nothing to remove.' -f $ScHost); continue }
+    }
     foreach ($s in $svc) { Write-Log ('  Service: {0} ({1}) Status={2}' -f $s.Name, $s.DisplayName, $s.Status) }
     $keys = @()
     if ($t.DeleteKeys) { $keys = @($RegistryKeys | Where-Object { Test-Path $_ }); foreach ($k in $keys) { Write-Log ('  Registry present: {0}' -f $k) } }
-    $plan += [pscustomobject]@{ Target = $t; Found = $found; Svc = $svc; Keys = $keys }
+    $plan += [pscustomobject]@{ Target = $t; Found = $found; Svc = $svc; Keys = $keys; Ids = $scIds }
 }
 
 if (-not $plan) { Write-Log 'No Quest agents found on this device. Done.'; exit 0 }
@@ -132,7 +154,16 @@ function Remove-OneAgent($e) {
         if (@(0, 3010, 1641) -contains $p.ExitCode) { Write-Log ('[{0}] Uninstall OK (exit {1})' -f $lbl, $p.ExitCode) }
         else { Write-Log ('[{0}] Uninstall FAILED (exit {1})' -f $lbl, $p.ExitCode) 'ERROR'; $bad = $true }
     }
+    if ($lbl -eq 'ScreenConnect') {
+        foreach ($id in $e.Ids) {
+            foreach ($root in @($env:ProgramFiles, ${env:ProgramFiles(x86)})) {
+                $d = Join-Path $root ('ScreenConnect Client ({0})' -f $id)
+                if ($root -and (Test-Path -LiteralPath $d)) { try { Remove-Item -LiteralPath $d -Recurse -Force -ErrorAction Stop; Write-Log ('[{0}] Removed leftover folder {1}' -f $lbl, $d) } catch { Write-Log ('[{0}] Could not remove {1}: {2}' -f $lbl, $d, $_.Exception.Message) 'WARN' } }
+            }
+        }
+    }
     $left = Get-Installed $e.Target.NamePattern
+    if ($lbl -eq 'ScreenConnect') { $left = @($left | Where-Object { $n = $_.DisplayName; @($e.Ids | Where-Object { $n -like ('*' + $_ + '*') }).Count -gt 0 }) }
     if ($left) { Write-Log ('[{0}] VERIFY: still installed: {1}' -f $lbl, (($left | ForEach-Object { $_.DisplayName }) -join '; ')) 'ERROR'; $bad = $true }
     else { Write-Log ('[{0}] VERIFY: not present.' -f $lbl) }
     return $bad
